@@ -207,6 +207,10 @@ The card has no idea what you pay, so the money comes from sensors. There are tw
 
 Without either, the money line simply does not appear and everything else works unchanged.
 
+### Off the grid
+
+A system with no grid at all sets `off_grid: true` (*Off-grid system* in the editor). The grid leaves the card everywhere it stood — the ring, the columns, the flow, the corners, the chip, the night column — and every price and every euro go with it, since there is no tariff to price. An island's sensors never quite add up, and what they miss is put down to the sun rather than drawn as a grid that is not there. A column that showed the grid shows the roof against the house instead, and the self-supplied share, which would always read 100 %, is not offered.
+
 ### Integrations that pair well
 
 | Integration | What it feeds |

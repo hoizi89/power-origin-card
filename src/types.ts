@@ -413,6 +413,8 @@ export interface PowerOriginCardConfig {
   night_layout?: "same" | "quiet";
   /** `traffic`: sun yellow, battery orange, grid red, everywhere at once. */
   palette?: Palette;
+  /** No grid at all: the grid and everything priced against it leave the card, and a residual reads as nothing. */
+  off_grid?: boolean;
   /** `system` sets the figures in Home Assistant's own font instead of monospace. */
   font?: FigureFont;
   tap_action?: ActionConfig;

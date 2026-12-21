@@ -215,7 +215,8 @@ export class PowerOriginCard extends LitElement {
   /** The centres a tap can reach now, the configured one first. */
   private _cycleModes(producing: boolean, priced: boolean): RingCenter[] {
     const config = this._config as ResolvedConfig;
-    const modes: RingCenter[] = ["power", "autarky"];
+    // Off the grid the share is always all of it, so the centre does not offer it.
+    const modes: RingCenter[] = config.off_grid ? ["power"] : ["power", "autarky"];
     if (priced) modes.push("money");
     if (producing) modes.push("production", "surplus");
     const start = config.ring.center;
@@ -961,7 +962,9 @@ export class PowerOriginCard extends LitElement {
       solar: powerKw(stateOf(hass, config.entities.solar)),
       battery:
         rawBattery === undefined ? undefined : config.battery_invert ? -rawBattery : rawBattery,
-      grid: rawGrid === undefined ? undefined : config.grid_invert ? -rawGrid : rawGrid
+      // Off the grid a meter that reads nothing is the truth: what the sensors
+      // do not add up to is their own error, and it goes to the sun, not to a grid.
+      grid: config.off_grid ? 0 : rawGrid === undefined ? undefined : config.grid_invert ? -rawGrid : rawGrid
     });
   }
 
@@ -1131,7 +1134,7 @@ export class PowerOriginCard extends LitElement {
           ${config.entities.solar
             ? tile("compact.roof", formatPower(flow.production, locale), "kW", "sun")
             : nothing}
-          ${config.entities.grid_power || config.entities.solar
+          ${!config.off_grid && (config.entities.grid_power || config.entities.solar)
             ? tile(
                 exporting ? "flow.to_grid" : "flow.from_grid",
                 formatPower(exporting ? flow.toGrid : flow.fromGrid, locale),
@@ -1586,8 +1589,9 @@ export class PowerOriginCard extends LitElement {
       pv: config.entities.solar ? flow.production : undefined,
       house: flow.house,
       battery: rawBattery === undefined ? undefined : config.battery_invert ? -rawBattery : rawBattery,
-      grid:
-        rawGrid === undefined
+      grid: config.off_grid
+        ? 0
+        : rawGrid === undefined
           ? flow.fromGrid - flow.toGrid
           : config.grid_invert
             ? -rawGrid
@@ -1650,15 +1654,17 @@ export class PowerOriginCard extends LitElement {
             localize("live.makes", locale),
             config.entities.solar
           );
-    const grid = corner(
-      "tr",
-      `grid ${live.grid > LIVE_KW && config.ring.import_red ? "import" : ""}`,
-      localize("live.grid", locale),
-      formatPower(Math.abs(live.grid), locale),
-      "kW",
-      localize(this._gridWord(live.grid), locale),
-      config.entities.grid_power
-    );
+    const grid = config.off_grid
+      ? nothing
+      : corner(
+          "tr",
+          `grid ${live.grid > LIVE_KW && config.ring.import_red ? "import" : ""}`,
+          localize("live.grid", locale),
+          formatPower(Math.abs(live.grid), locale),
+          "kW",
+          localize(this._gridWord(live.grid), locale),
+          config.entities.grid_power
+        );
     const battery =
       live.battery === undefined
         ? nothing
@@ -1673,8 +1679,11 @@ export class PowerOriginCard extends LitElement {
             }`,
             config.entities.battery_power
           );
+    // Off the grid the share is always all of it; the corner stays empty rather than say so.
     const fourth =
-      mode === "power"
+      mode === "power" && config.off_grid
+        ? nothing
+        : mode === "power"
         ? corner(
             "br",
             "",
@@ -2018,7 +2027,9 @@ export class PowerOriginCard extends LitElement {
     const aria = [
       live.pv === undefined ? "" : `${localize("live.pv", locale)} ${formatPower(live.pv, locale)} kW`,
       `${localize("live.house", locale)} ${formatPower(live.house, locale)} kW, ${autarkic}`,
-      `${localize("live.grid", locale)} ${formatPower(Math.abs(live.grid), locale)} kW ${localize(this._gridWord(live.grid), locale)}`,
+      config.off_grid
+        ? ""
+        : `${localize("live.grid", locale)} ${formatPower(Math.abs(live.grid), locale)} kW ${localize(this._gridWord(live.grid), locale)}`,
       live.battery === undefined
         ? ""
         : `${localize("live.battery", locale)} ${formatPower(Math.abs(live.battery), locale)} kW ${localize(this._batteryWord(live.battery, live.mode), locale)}${
@@ -2031,7 +2042,7 @@ export class PowerOriginCard extends LitElement {
         ${chip ?? nothing}
         <svg class="flow-view size-${config.ring.size}" viewBox="0 0 ${W} ${L.height}" role="img" aria-label="${aria}">
           ${live.pv === undefined || L.pvLine <= PY + SR ? nothing : line("solar", CX, PY + SR, CX, L.pvLine, live.pv, false)}
-          ${line(gridTone, GX + SR, HY, sideLineEnd, HY, live.grid, live.grid < 0)}
+          ${config.off_grid ? nothing : line(gridTone, GX + SR, HY, sideLineEnd, HY, live.grid, live.grid < 0)}
           ${live.battery === undefined ? nothing : line("battery", BX - SR, HY, W - sideLineEnd, HY, live.battery, live.battery < 0)}
 
           ${live.pv === undefined
@@ -2041,8 +2052,10 @@ export class PowerOriginCard extends LitElement {
 
           ${houseOuter}${node("house", config.entities.house, CX, HY, L.hr, formatPower(live.house, locale), "kW", houseInner, FLOW_ICONS.house, false, L.hr > 44)}
 
-          ${node(gridTone, config.entities.grid_power, GX, HY, SR, formatPower(Math.abs(live.grid), locale), "kW",
-            gridInner, FLOW_ICONS.grid, !importing && live.grid > -LIVE_KW)}
+          ${config.off_grid
+            ? nothing
+            : node(gridTone, config.entities.grid_power, GX, HY, SR, formatPower(Math.abs(live.grid), locale), "kW",
+                gridInner, FLOW_ICONS.grid, !importing && live.grid > -LIVE_KW)}
 
           ${live.battery === undefined
             ? nothing
@@ -2818,11 +2831,13 @@ export class PowerOriginCard extends LitElement {
       ticks.push({ y: (H * (t - set)) / (total * 3600000), hour: new Date(t).getHours() });
     }
 
+    // What the battery does not reach is the grid's, or, off the grid, nobody's.
+    const shortTone = config.off_grid ? "bal-track" : "night-short";
     const state = (from: number, to: number): string =>
       to <= nowY ? "night-past" : lasts && from >= nowY && to <= endY + 0.5
         ? "night-reach"
         : (lasts || empty) && short && from >= endY - 0.5
-          ? "night-short"
+          ? shortTone
           : "bal-track";
 
     // The hours stand in the left margin, so the column gives up a little width.
@@ -2844,7 +2859,7 @@ export class PowerOriginCard extends LitElement {
                     height="${(endY - nowY).toFixed(1)}" rx="4"></rect>`
             : nothing}
           ${(lasts || empty) && short
-            ? svg`<rect class="night-short" x="${X}" y="${endY.toFixed(1)}" width="${W}"
+            ? svg`<rect class="${shortTone}" x="${X}" y="${endY.toFixed(1)}" width="${W}"
                     height="${(H - endY).toFixed(1)}" rx="6"></rect>`
             : nothing}`;
 
@@ -2863,7 +2878,7 @@ export class PowerOriginCard extends LitElement {
           ? `${formatNumber(dawn.at, locale, 0)} % ${localize("meter.at_sunrise", locale)}`
           : localize("meter.range_reaches", locale);
     } else if (empty) {
-      word = localize("meter.grid_until_sun", locale);
+      word = localize(config.off_grid ? "meter.empty_until_sun" : "meter.grid_until_sun", locale);
     } else if (!countdownShown) {
       value = formatDuration(night.hoursLeft, locale);
       word = localize("ring.to_sun", locale);
@@ -2895,7 +2910,7 @@ export class PowerOriginCard extends LitElement {
           )}
           <line class="night-now" x1="${X - 4}" x2="${X + W + 4}" y1="${nowY.toFixed(1)}" y2="${nowY.toFixed(1)}"></line>
         </svg>
-        <div class="meter-label ${short ? "down" : lasts ? "leaf" : "idle"}">
+        <div class="meter-label ${short && !config.off_grid ? "down" : lasts ? "leaf" : "idle"}">
           ${dawn ? html`<span class="meter-top">☼</span>` : nothing}
           ${value ? html`<span class="meter-value">${value}</span>` : nothing}
           <span class="meter-word">${word}</span>

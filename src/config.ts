@@ -26,6 +26,7 @@ export const DEFAULTS = {
   wide_from: 640,
   night_layout: "same" as const,
   palette: "standard" as const,
+  off_grid: false,
   font: "mono" as const,
   tap_action: { action: "more-info" as const },
   battery_capacity: 0,
@@ -244,8 +245,81 @@ function resolveColumns(config: PowerOriginCardConfig) {
   };
 }
 
-export function resolveConfig(config: PowerOriginCardConfig): ResolvedConfig {
+/** What a system without a grid has no use for: the grid's own sensors and everything priced against it. */
+const GRID_ENTITIES = [
+  "grid_power",
+  "grid_invert",
+  "export_today",
+  "import_today",
+  "cost_today",
+  "cost_export_today",
+  "cost_import_today",
+  "cost_export_total",
+  "cost_import_total",
+  "price_import",
+  "price_export",
+  "amortisation"
+] as const;
+
+/** The day's figures that only mean something beside a grid: with none, the share is always all. */
+const GRID_STATS: TodayStat[] = ["autarky", "export", "import", "amortisation"];
+
+/**
+ * An off-grid card is the same card with the grid taken out before anything
+ * is drawn: its sensors and prices are dropped, and every view that is about
+ * the grid gives way to the nearest one that is not. Done here, once, so no
+ * block has to ask.
+ */
+function islanded(config: PowerOriginCardConfig): PowerOriginCardConfig {
+  const entities = { ...config.entities };
+  for (const key of GRID_ENTITIES) delete entities[key];
+  const columns = resolveColumns(config);
+  const aboutGrid = (shows?: string) => shows === "grid" || shows === "money" || shows === "autarky";
+  // The roof against the house is the one column that says what the grid's needle said: is there enough.
+  const subject = (shows: MeterShows): MeterShows => (aboutGrid(shows) ? "balance" : shows);
+  const dark = <T extends string | undefined>(shows: T) => (aboutGrid(shows) ? "same" : shows);
+  const centre = <T extends string | undefined>(mode: T) => (mode === "money" || mode === "autarky" ? "power" : mode);
+  const stats = (config.today?.stats ?? []).filter((stat) => !GRID_STATS.includes(stat));
   return {
+    ...config,
+    entities,
+    chip: "never",
+    chip_alarm: false,
+    head_price: false,
+    ring: {
+      ...config.ring,
+      // The scale is the grid's needle laid flat; without a grid there is nothing to lay.
+      columns: columns.columns === "scale" ? "none" : columns.columns,
+      meter_shows: subject(columns.meter_shows),
+      meter_second_shows: subject(columns.meter_second_shows),
+      meter_dark: dark(config.ring?.meter_dark),
+      meter_second_dark: dark(config.ring?.meter_second_dark),
+      center: centre(config.ring?.center),
+      center_dark: centre(config.ring?.center_dark),
+      import_red: false,
+      import_switch: false
+    },
+    battery: {
+      ...config.battery,
+      extra: config.battery?.extra === "saved" ? "none" : config.battery?.extra
+    },
+    today: {
+      ...config.today,
+      money: false,
+      split: false,
+      month: false,
+      breakdown: false,
+      amortisation: false,
+      payoff_year: false,
+      stats: stats.length ? stats : ["peak", "solar", "house", "forecast"]
+    }
+  };
+}
+
+export function resolveConfig(given: PowerOriginCardConfig): ResolvedConfig {
+  const config = given.off_grid ? islanded(given) : given;
+  return {
+    off_grid: config.off_grid ?? DEFAULTS.off_grid,
     type: config.type,
     title: config.title,
     entities: {
@@ -396,7 +470,7 @@ export function resolveConfig(config: PowerOriginCardConfig): ResolvedConfig {
       breakdown: config.today?.breakdown ?? DEFAULTS.today.breakdown,
       amortisation: config.today?.amortisation ?? DEFAULTS.today.amortisation,
       stats: config.today?.stats?.length ? config.today.stats : DEFAULTS.today.stats,
-      stats_chosen: Boolean(config.today?.stats?.length),
+      stats_chosen: Boolean(given.today?.stats?.length),
       month: config.today?.month ?? DEFAULTS.today.month,
       split: config.today?.split ?? DEFAULTS.today.split,
       bill_view: config.today?.bill_view ?? DEFAULTS.today.bill_view,
@@ -484,6 +558,9 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
   const only = <T>(able: (resolved: ResolvedConfig) => boolean, ...items: T[]): T[] =>
     on(able) ? items : [];
 
+  /** Whether there is a grid at all; off the grid, nothing about it is offered. */
+  const grid = (resolved: ResolvedConfig) => !resolved.off_grid;
+
   /** Whether the card has devices to show: a list of its own, or the dashboard's. */
   const hasDevices = (resolved: ResolvedConfig) =>
     resolved.devices.list.length > 0 || resolved.devices.source === "energy";
@@ -543,12 +620,12 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
     label: t("editor.meter_devices")
   });
   const subjects = [
-    { value: "grid", label: t("editor.shows_grid") },
+    ...only(grid, { value: "grid", label: t("editor.shows_grid") }),
     { value: "day", label: t("editor.meter_day") },
     { value: "balance", label: t("editor.meter_balance") },
-    { value: "money", label: t("editor.meter_money") },
+    ...only(grid, { value: "money", label: t("editor.meter_money") }),
     { value: "load", label: t("editor.meter_load") },
-    { value: "autarky", label: t("editor.meter_autarky") },
+    ...only(grid, { value: "autarky", label: t("editor.meter_autarky") }),
     { value: "roof", label: t("editor.meter_roof") },
     { value: "battery", label: t("editor.meter_battery") },
     ...devicesSubject,
@@ -557,11 +634,11 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
   const darkSubjects = [
     { value: "same", label: t("editor.same") },
     { value: "night", label: t("editor.meter_night") },
-    { value: "grid", label: t("editor.shows_grid") },
+    ...only(grid, { value: "grid", label: t("editor.shows_grid") }),
     { value: "day", label: t("editor.meter_day") },
-    { value: "money", label: t("editor.meter_money") },
+    ...only(grid, { value: "money", label: t("editor.meter_money") }),
     { value: "load", label: t("editor.meter_load") },
-    { value: "autarky", label: t("editor.meter_autarky") },
+    ...only(grid, { value: "autarky", label: t("editor.meter_autarky") }),
     { value: "battery", label: t("editor.meter_battery") },
     ...devicesSubject,
     { value: "none", label: t("editor.meter_none") }
@@ -872,15 +949,17 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
         }
       ]
     },
-    { name: "night_dim", selector: { number: { min: 0, max: 50, step: 5, mode: "slider" } } }
+    { name: "night_dim", selector: { number: { min: 0, max: 50, step: 5, mode: "slider" } } },
+    { name: "off_grid", selector: { boolean: {} } }
       ]
     },
-    {
+    // Off the grid the chip has nothing to say and the price nothing to price; only the sun line is left.
+    ...only((resolved) => grid(resolved) || !resolved.sections.chart, {
       type: "expandable",
       title: t("editor.head_settings"),
       icon: "mdi:page-layout-header",
       schema: [
-        {
+        ...only(grid, {
           type: "grid",
           schema: [
             {
@@ -909,7 +988,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
               }
             })
           ]
-        },
+        }),
         {
           type: "grid",
           schema: [
@@ -929,7 +1008,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
           ]
         }
       ]
-    },
+    }),
     {
       type: "expandable",
       name: "entities",
@@ -943,38 +1022,41 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
         },
         {
           type: "grid",
-          schema: [entityField("battery_soc", "battery"), entityField("grid_power", "power")]
+          schema: [entityField("battery_soc", "battery"), ...only(grid, entityField("grid_power", "power"))]
         },
         {
           type: "grid",
           schema: [entityField("solar_today", "energy"), entityField("house_today", "energy")]
         },
-        {
+        ...only(grid, {
           type: "grid",
           schema: [entityField("export_today", "energy"), entityField("import_today", "energy")]
-        },
+        }),
         entityField("forecast", "energy", true),
         { type: "grid", schema: [entityField("forecast_tomorrow", "energy", true), entityField("forecast_hourly", "energy", true)] },
-        entityField("cost_today", "monetary"),
-        {
-          type: "grid",
-          schema: [
-            entityField("cost_export_today", "monetary"),
-            entityField("cost_import_today", "monetary")
-          ]
-        },
-        { type: "grid", schema: [priceField("price_import"), priceField("price_export")] },
+        ...only<Record<string, unknown>>(
+          grid,
+          entityField("cost_today", "monetary"),
+          {
+            type: "grid",
+            schema: [
+              entityField("cost_export_today", "monetary"),
+              entityField("cost_import_today", "monetary")
+            ]
+          },
+          { type: "grid", schema: [priceField("price_import"), priceField("price_export")] }
+        ),
         {
           type: "grid",
           schema: [entityField("battery_out_today", "energy"), entityField("battery_in_today", "energy")]
         },
         entityField("battery_temperature", "temperature"),
-        entityField("amortisation"),
+        ...only(grid, entityField("amortisation")),
         {
           type: "grid",
           schema: [
             { name: "battery_invert", selector: { boolean: {} } },
-            { name: "grid_invert", selector: { boolean: {} } }
+            ...only(grid, { name: "grid_invert", selector: { boolean: {} } })
           ]
         }
       ]
@@ -1082,7 +1164,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
                 { value: "power", label: t("editor.center_power") },
                 { value: "production", label: t("editor.center_production") },
                 { value: "surplus", label: t("editor.center_surplus") },
-                { value: "autarky", label: t("editor.center_autarky") },
+                ...only(grid, { value: "autarky", label: t("editor.center_autarky") }),
                 ...only(prices, { value: "money", label: t("editor.center_money") })
               ]
             }
@@ -1096,7 +1178,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
               mode: "dropdown",
               options: [
                 { value: "power", label: t("editor.center_power") },
-                { value: "autarky", label: t("editor.center_autarky") },
+                ...only(grid, { value: "autarky", label: t("editor.center_autarky") }),
                 ...only(cellTimed, { value: "runtime", label: t("editor.center_runtime") }),
                 ...only(prices, { value: "money", label: t("editor.center_money") })
               ]
@@ -1148,7 +1230,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
             }
           }
         }),
-        { name: "import_red", selector: { boolean: {} } },
+        ...only(grid, { name: "import_red", selector: { boolean: {} } }),
         ...only(ringDrawn, {
           name: "inner",
           selector: {
@@ -1218,7 +1300,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
           },
           {
             type: "grid",
-            schema: ["flow_house", "flow_pv", "flow_grid", "flow_battery"].map((name) => {
+            schema: ["flow_house", "flow_pv", ...only(grid, "flow_grid"), "flow_battery"].map((name) => {
               // Each circle's choices say what its ring measures; the store wears its charge instead of a day ring.
               const moment: Record<string, string> = {
                 flow_house: t("editor.flow_house_gauge"),
@@ -1256,7 +1338,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
             type: "grid",
             schema: [
               { name: "flow_dots", selector: { boolean: {} } },
-              { name: "import_red", selector: { boolean: {} } }
+              ...only(grid, { name: "import_red", selector: { boolean: {} } })
             ]
           }
         ]
@@ -1279,7 +1361,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
                   { value: "none", label: t("editor.columns_none") },
                   { value: "one", label: t("editor.columns_one") },
                   { value: "two", label: t("editor.columns_two") },
-                  { value: "scale", label: t("editor.columns_scale") }
+                  ...only(grid, { value: "scale", label: t("editor.columns_scale") })
                 ]
               }
             }
@@ -1561,7 +1643,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
                 { value: "none", label: t("editor.extra_none") },
                 { value: "range", label: t("editor.extra_range") },
                 { value: "cycles", label: t("editor.extra_cycles") },
-                { value: "saved", label: t("editor.extra_saved") },
+                ...only(grid, { value: "saved", label: t("editor.extra_saved") }),
                 { value: "given", label: t("editor.extra_given") },
                 { value: "sunrise", label: t("editor.extra_sunrise") },
                 ...only(
@@ -1813,7 +1895,10 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
           selector: {
             select: {
               multiple: true,
-              options: STAT_OPTIONS.map((value) => ({ value, label: t(`stat.${value}`) }))
+              options: STAT_OPTIONS.filter((value) => on(grid) || !GRID_STATS.includes(value)).map((value) => ({
+                value,
+                label: t(`stat.${value}`)
+              }))
             }
           }
         }
@@ -1903,6 +1988,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
     meter_dark: t("editor.meter_dark"),
     meter_second_dark: t("editor.meter_dark"),
     night_dim: t("editor.night_dim"),
+    off_grid: t("editor.off_grid"),
     meter_style: t("editor.meter_style"),
     meter_drawn: t("editor.meter_style"),
     meter_second_drawn: t("editor.meter_style"),
@@ -1993,6 +2079,7 @@ export function getConfigForm(locale?: string, current?: PowerOriginCardConfig) 
     meter_dark: t("editor.help_meter_dark"),
     meter_second_dark: t("editor.help_meter_dark"),
     night_dim: t("editor.help_night_dim"),
+    off_grid: t("editor.help_off_grid"),
     size: t("editor.help_size"),
     rings: t("editor.help_ring_style"),
     clock_marks: t("editor.help_clock_marks"),
